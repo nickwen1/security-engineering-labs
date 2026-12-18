@@ -1,0 +1,125 @@
+{
+  "name": "Week 01 - News security preview",
+  "nodes": [
+    {
+      "id": "e047d260-847b-5a5c-a174-ef6a9377b4f8",
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "parameters": {},
+      "position": [
+        0,
+        240
+      ],
+      "typeVersion": 1
+    },
+    {
+      "id": "698bc82e-0f5d-517b-86ab-e1397cc3bc5a",
+      "name": "Synthetic news",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [\n  {\n    \"id\": \"a1\",\n    \"title\": \"Mortgage lender reports processing outage\",\n    \"url\": \"https://example.org/lender-outage\",\n    \"text\": \"Synthetic fixture. A Canadian mortgage lender reports a cybersecurity incident that interrupted loan processing.\"\n  },\n  {\n    \"id\": \"a2\",\n    \"title\": \"Community garden posts spring schedule\",\n    \"url\": \"https://example.org/garden\",\n    \"text\": \"Synthetic fixture. A gardening club has announced its spring planting schedule.\"\n  },\n  {\n    \"id\": \"a3\",\n    \"title\": \"Mortgage lender reports processing outage\",\n    \"url\": \"https://example.org/lender-outage\",\n    \"text\": \"Synthetic fixture. A Canadian mortgage lender reports a cybersecurity incident that interrupted loan processing.\"\n  }\n].map(json => ({json}));"
+      },
+      "position": [
+        240,
+        240
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "98fa78f3-5a95-5ac0-825b-8b82f9be7bb7",
+      "name": "Screen articles",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node, Run Once for All Items. Fixture policy for example.org only.\nconst items = $input.all();\nif (items.length < 1 || items.length > 30) throw new Error(\"BATCH_SIZE\");\nconst seen = new Set();\nconst articles = [];\nfor (const item of items) {\n  const {title, text, url} = item.json;\n  // A narrow exact origin and simple paths. Never request these URLs.\n  if (typeof url !== 'string' || url.length > 250 ||\n      !/^https:\\/\\/example\\.org\\/[A-Za-z0-9_-]+(?:\\/[A-Za-z0-9_-]+)*$/.test(url))\n    throw new Error(\"SOURCE_REJECTED\");\n  if (typeof title !== 'string' || !title.trim() || title.length > 160 ||\n      /[\\u0000-\\u001f\\u007f]/.test(title) ||\n      typeof text !== 'string' || !text.trim() || text.length > 1500)\n    throw new Error(\"ARTICLE_REJECTED\");\n  if (seen.has(url)) continue;\n  seen.add(url);\n  articles.push({index: articles.length, title: title.trim(), text, url});\n}\n// One item per batch. Only the smaller 'prompt' array goes to the model.\nconst prompt = articles.map(({index, title, text}) => ({index, title, text}));\nreturn [{json: {articles, prompt, duplicates: items.length - articles.length}}];\n"
+      },
+      "position": [
+        480,
+        240
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "535252e7-da38-5732-9958-24c0b4145cdc",
+      "name": "Simulate Qwen",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Deterministic stand-in for the LM Studio response envelope. No network access.\nconst decisions = $input.first().json.articles.map(a => ({\n  index: a.index, relevant: a.url === 'https://example.org/lender-outage'\n}));\nreturn [{json: {choices: [{message: {content: JSON.stringify(decisions)}}]}}];\n"
+      },
+      "position": [
+        720,
+        240
+      ],
+      "typeVersion": 2
+    },
+    {
+      "id": "00b64733-f82a-550d-9bbf-ddd61f2c652e",
+      "name": "Validate and preview",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node. Retrieve the original records independently of the model.\nconst batch = $('Screen articles').first().json;\nconst replies = $input.all();\nif (replies.length !== 1) throw new Error(\"REPLY_COUNT\");\nconst raw = replies[0].json.choices?.[0]?.message?.content;\nif (typeof raw !== \"string\" || raw.length > 4096) throw new Error(\"BAD_ENVELOPE\");\nlet decisions;\ntry {\n  decisions = JSON.parse(raw);\n} catch {\n  throw new Error(\"INVALID_JSON\");\n}\nif (!Array.isArray(decisions) || decisions.length !== batch.articles.length)\n  throw new Error(\"INCOMPLETE_BATCH\");\nconst stories = [];\nfor (const [i, d] of decisions.entries()) {\n  if (!d || typeof d !== 'object' || Array.isArray(d) ||\n      Object.keys(d).length !== 2 || !Object.hasOwn(d, 'index') || !Object.hasOwn(d, 'relevant') ||\n      d.index !== i || typeof d.relevant !== 'boolean')\n    throw new Error(\"INVALID_DECISION\");\n  if (d.relevant) {\n    const {title, url} = batch.articles[i];\n    stories.push({title, url});\n  }\n}\nreturn [{json: {status: stories.length ? 'PREVIEW_ONLY' : 'NO_MATCH',\n  duplicates: batch.duplicates, selected: stories.length, stories}}];\n"
+      },
+      "position": [
+        960,
+        240
+      ],
+      "typeVersion": 2
+    }
+  ],
+  "connections": {
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Synthetic news",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synthetic news": {
+      "main": [
+        [
+          {
+            "node": "Screen articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screen articles": {
+      "main": [
+        [
+          {
+            "node": "Simulate Qwen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simulate Qwen": {
+      "main": [
+        [
+          {
+            "node": "Validate and preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  }
+}
